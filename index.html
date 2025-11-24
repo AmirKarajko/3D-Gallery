@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>3D Gallery</title>
+  <style>
+    html, body { margin: 0; padding: 0; overflow: hidden; height: 100%; }
+    canvas { width: 100%; height: 100%; display: block; }
+    #instructions {
+      position: absolute;
+      bottom: 10px;
+      width: 100%;
+      text-align: center;
+      font-family: sans-serif;
+      color: white;
+      font-size: 16px;
+      pointer-events: none;
+    }
+  </style>
+  <script src="js/babylon.js"></script>
+</head>
+<body>
+<canvas id="renderCanvas"></canvas>
+<div id="instructions">
+  Click on an image to zoom in. <br>Use mouse to rotate the view.
+</div>
+<script>
+  const canvas = document.getElementById("renderCanvas");
+  const engine = new BABYLON.Engine(canvas, true);
+  const scene = new BABYLON.Scene(engine);
+  scene.clearColor = new BABYLON.Color3(0.05, 0, 0.1);
+
+  const camera = new BABYLON.ArcRotateCamera("camera", 0, Math.PI / 2.05, 20, new BABYLON.Vector3(0, -0.5, 0), scene);
+  camera.attachControl(canvas, true);
+  camera.lowerBetaLimit = camera.upperBetaLimit = Math.PI / 2.05;
+  camera.lowerRadiusLimit = 20;
+  camera.upperRadiusLimit = 20;
+
+  const sunLight = new BABYLON.HemisphericLight("sunLight", new BABYLON.Vector3(0, 1, 0), scene);
+  sunLight.intensity = 1.2;
+  sunLight.diffuse = new BABYLON.Color3(1, 0.95, 0.8);
+  sunLight.specular = new BABYLON.Color3(1, 1, 1);
+  sunLight.groundColor = new BABYLON.Color3(0.5, 0.5, 0.5);
+
+  const imageUrls = [
+    "images/1.jpg",
+    "images/2.jpg",
+    "images/3.jpg",
+    "images/4.jpg",
+    "images/5.jpg",
+    "images/6.jpg",
+    "images/7.jpg",
+    "images/8.jpg",
+    "images/9.jpg",
+    "images/10.jpg"
+  ];
+
+  const radius = 15, sizeW = 5, sizeH = 4;
+  const planes = [];
+
+  imageUrls.forEach((url, i) => {
+    const angle = (i / imageUrls.length) * Math.PI * 2;
+    const x = radius * Math.cos(angle), z = radius * Math.sin(angle);
+    const plane = BABYLON.MeshBuilder.CreatePlane("img" + i, { width: sizeW, height: sizeH }, scene);
+    plane.position.set(x, 0, z);
+    plane.lookAt(BABYLON.Vector3.Zero());
+    plane.metadata = { angle, url };
+
+    const mat = new BABYLON.StandardMaterial("mat" + i, scene);
+    const texture = new BABYLON.Texture(url, scene);
+    texture.uScale = 1;
+    texture.vScale = 1;
+    texture.hasAlpha = true;
+    mat.diffuseTexture = texture;
+    mat.backFaceCulling = false;
+    plane.material = mat;
+
+    planes.push(plane);
+  });
+
+  const gridMaterial = new BABYLON.StandardMaterial("gridMat", scene);
+  gridMaterial.emissiveColor = new BABYLON.Color3(0, 1, 1);
+  gridMaterial.wireframe = true;
+
+  const ground = BABYLON.MeshBuilder.CreateGround("ground", {
+    width: 500,
+    height: 1000,
+    subdivisions: 80
+  }, scene);
+  ground.material = gridMaterial;
+  ground.position.y -= 5;
+  ground.isPickable = false;
+
+  const triangleMaterial = new BABYLON.StandardMaterial("triangleMat", scene);
+  triangleMaterial.emissiveColor = new BABYLON.Color3(1, 0, 0);
+
+  const zCount = 40;
+  const spacingZ = 5;
+  const xOffset = 30;
+
+  for (let i = 0; i < zCount; i++) {
+    const z = i * spacingZ;
+    const height = 5 + Math.random() * 2;
+    const width = 4 + Math.random() * 2;
+
+    const left = BABYLON.MeshBuilder.CreateCylinder("leftTriangle" + i, {
+      height: height,
+      diameterTop: 0,
+      diameterBottom: width,
+      tessellation: 3
+    }, scene);
+    left.material = triangleMaterial;
+    left.position = new BABYLON.Vector3(-xOffset, height / 2 - 5, -100 + z);
+    left.rotation.y = Math.PI / 3;
+    left.isPickable = false;
+
+    const right = left.clone("rightTriangle" + i);
+    right.position.x = xOffset;
+    right.position.y = left.position.y;
+    right.isPickable = false;
+  }
+
+  const sun = BABYLON.MeshBuilder.CreateDisc("sun", { radius: 8, tessellation: 60 }, scene);
+  const sunMat = new BABYLON.StandardMaterial("sunMat", scene);
+  sunMat.emissiveColor = new BABYLON.Color3(1, 0.4, 0.6);
+  sun.material = sunMat;
+  sun.position = new BABYLON.Vector3(0, 15, 140);
+  sun.isPickable = false;
+
+  const outlines = [];
+
+  function createOutlineForMesh(mesh) {
+    const points = [
+      new BABYLON.Vector3(-sizeW / 2,  sizeH / 2, 0),
+      new BABYLON.Vector3( sizeW / 2,  sizeH / 2, 0),
+      new BABYLON.Vector3( sizeW / 2, -sizeH / 2, 0),
+      new BABYLON.Vector3(-sizeW / 2, -sizeH / 2, 0),
+      new BABYLON.Vector3(-sizeW / 2,  sizeH / 2, 0),
+    ];
+    const outline = BABYLON.MeshBuilder.CreateLines("outline_" + mesh.name, { points }, scene);
+    outline.position = mesh.position.clone();
+    outline.rotation = mesh.rotation.clone();
+    outline.color = new BABYLON.Color3(1, 0, 0);
+    outline.isVisible = false;
+    outline.isPickable = false;
+    outlines.push(outline);
+    return outline;
+  }
+
+  planes.forEach(plane => {
+    createOutlineForMesh(plane);
+  });
+
+  let lastMouseTime = Date.now();
+  window.addEventListener("mousemove", () => lastMouseTime = Date.now());
+
+  let isZoomed = false;
+  let zoomedMesh = null;
+  const instructionsDiv = document.getElementById("instructions");
+
+  function updateInstructions() {
+    if (isZoomed) {
+      instructionsDiv.innerHTML = "Click again on the image to exit zoom.";
+    } else {
+      instructionsDiv.innerHTML = "Click on an image to zoom in.<br>Use mouse to rotate the view.";
+    }
+  }
+
+  function animateCamera(params, onComplete) {
+    const anims = [];
+    for (const [property, from, to] of params) {
+      const anim = new BABYLON.Animation(property, property, 60, BABYLON.Animation.ANIMATIONTYPE_FLOAT);
+      anim.setKeys([{ frame: 0, value: from }, { frame: 30, value: to }]);
+      anims.push(anim);
+    }
+    anims.forEach(anim => camera.animations.push(anim));
+    scene.beginAnimation(camera, 0, 30, false, 1, () => {
+      camera.animations = [];
+      if (onComplete) onComplete();
+    });
+  }
+
+  function zoomTo(mesh) {
+    if (!isZoomed) {
+      isZoomed = true;
+      zoomedMesh = mesh;
+
+      const target = mesh.position.clone();
+      const newAlpha = Math.atan2(target.z, target.x);
+      const newBeta = Math.PI / 3;
+      const newRadius = 6;
+
+      camera.lowerRadiusLimit = 3;
+      camera.upperRadiusLimit = 10;
+
+      animateCamera([
+        ["alpha", camera.alpha, newAlpha],
+        ["beta", camera.beta, newBeta],
+        ["radius", camera.radius, newRadius]
+      ]);
+      camera.setTarget(target);
+
+      outlines.forEach(outline => outline.isVisible = false);
+      const outline = outlines.find(o => o.name === "outline_" + mesh.name);
+      if (outline) outline.isVisible = true;
+
+      updateInstructions();
+    } else if (zoomedMesh === mesh) {
+      isZoomed = false;
+      zoomedMesh = null;
+
+      camera.lowerRadiusLimit = 20;
+      camera.upperRadiusLimit = 20;
+
+      animateCamera([
+        ["beta", camera.beta, Math.PI / 2.05],
+        ["radius", camera.radius, 20]
+      ]);
+      camera.setTarget(new BABYLON.Vector3(0, -0.5, 0));
+
+      outlines.forEach(outline => outline.isVisible = false);
+
+      updateInstructions();
+    }
+  }
+
+  scene.onPointerObservable.add(pointerInfo => {
+    if (pointerInfo.type === BABYLON.PointerEventTypes.POINTERPICK) {
+      const mesh = pointerInfo.pickInfo.pickedMesh;
+      if (mesh && mesh.name.startsWith("img")) {
+        zoomTo(mesh);
+      }
+    }
+  });
+
+  engine.runRenderLoop(() => {
+    if (!isZoomed && Date.now() - lastMouseTime > 3000) {
+      planes.forEach(p => {
+        p.metadata.angle += 0.002;
+        p.position.x = radius * Math.cos(p.metadata.angle);
+        p.position.z = radius * Math.sin(p.metadata.angle);
+        p.lookAt(BABYLON.Vector3.Zero());
+      });
+    }
+
+    planes.forEach((plane, i) => {
+      outlines[i].position.copyFrom(plane.position);
+      outlines[i].rotation.copyFrom(plane.rotation);
+    });
+
+    scene.render();
+  });
+
+  window.addEventListener("resize", () => engine.resize());
+</script>
+</body>
+</html>
